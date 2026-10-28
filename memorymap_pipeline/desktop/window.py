@@ -16,10 +16,15 @@ from ..building_heights import BuildingHeightPolicy
 from ..config import ROUTE_LAYER_HEIGHT_SLOPES, route_slope_for_layer_height
 from ..gpx_loader import Route, load_route_from_gpx
 from ..map_frame import MapFrame
-from ..map_styles import EXPERIMENTAL_WIDTHS, MAP_STYLES, ROAD_CLASSES, ROAD_CLASS_NAMES
+from ..map_styles import EXPERIMENTAL_WIDTHS, MAP_STYLES, ROAD_CLASS_NAMES, ROAD_CLASSES
 from ..palettes import default_preset, resolve_palette
 from .print_settings import ACCENTS, ROAD_CATEGORIES, finish_colors
-from .project import STYLE_PROFILE_LANDSCAPE, STYLE_PROFILE_URBAN, DesktopProject
+from .project import (
+    STYLE_PROFILE_LANDSCAPE,
+    STYLE_PROFILE_URBAN,
+    DesktopProject,
+    generated_model_name,
+)
 from .viewer_support import placeholder_html, viewer_url
 from .worker import GenerationWorker
 
@@ -1353,7 +1358,7 @@ class MemoryMapWindow(QMainWindow):
                 "map_style": getattr(self, "_explicit_map_style", None),
                 "route": self.route,
                 "frame": MapFrame(**frame_data),
-                "output_path": directory / "memorymap.3mf",
+                "output_path": directory / generated_model_name(self.gpx_path),
                 "include_base": True,
                 "include_route": self.route_layer.isChecked(),
                 "include_roads": self.roads_layer.isChecked(),

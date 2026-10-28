@@ -140,6 +140,12 @@ def test_copy_model_keeps_matching_audit_and_removes_stale_report(tmp_path):
     assert not b.with_suffix('.audit.json').exists()
 
 
+def test_generated_model_name_uses_gpx_stem():
+    from memorymap_pipeline.desktop.project import generated_model_name
+
+    assert generated_model_name(Path("routes") / "UH5k.gpx") == "UH5k.3mf"
+
+
 def test_optimized_generation_exports_source_decisions_and_disables_legacy_filter(tmp_path):
     from memorymap_pipeline.generation import GenerationRequest, generate_memory_map
     from memorymap_pipeline.gpx_loader import load_route_from_gpx

@@ -12,6 +12,12 @@ from ..palettes import default_preset, resolve_palette
 from ..route_markers import RouteMarkerMode
 
 
+def generated_model_name(gpx_path: str | Path) -> str:
+    """Use the imported GPX filename as the default model filename."""
+    stem = Path(gpx_path).stem.strip()
+    return f"{stem or 'memorymap'}.3mf"
+
+
 def copy_generation_result(source: Path, destination: Path) -> None:
     """Copy the optimized model's provenance alongside Save result as."""
     if source.resolve() == destination.resolve():
