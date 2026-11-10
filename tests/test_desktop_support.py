@@ -44,7 +44,7 @@ def test_project_json_and_file_round_trip(tmp_path):
     assert expected.to_dict()["route"]["markers"] == "both"
     assert expected.to_dict()["style"]["ground_cover_mode"] == "osm-only"
     assert expected.to_dict()["style"]["ground_cover_sensitivity"] == "broad"
-    assert expected.to_dict()["version"] == 2
+    assert expected.to_dict()["version"] == 5
 
 
 def test_project_rejects_unknown_version_and_invalid_dimensions():
@@ -198,8 +198,11 @@ def test_frame_zoom_preserves_center_and_scales_coverage():
         "coverage_height_m": 800.0,
     }
     window.map_view = type("View", (), {"page": lambda self: Page()})()
+    revisions = []
+    window._geometry_changed = lambda: revisions.append(True)
 
     MemoryMapWindow._zoom_frame(window, 1.1)
+    assert revisions == [True]
 
     assert window.current_frame["center_lat"] == pytest.approx(29.76)
     assert window.current_frame["center_lon"] == pytest.approx(-95.37)
@@ -253,6 +256,9 @@ def test_generation_config_includes_style_profile_and_landscape_dimensions():
     window.layer_colors = {"water": "#102030"}
     window.start_marker = Check(True)
     window.finish_marker = Check(False)
+    window.finish = types.SimpleNamespace(currentData=lambda: "Gallery")
+    window.route_accent = types.SimpleNamespace(currentData=lambda: "Signal Orange")
+    window.custom_route_color = "#F7591F"
 
     payload = MemoryMapWindow._generation_config_payload(window)
 
@@ -268,6 +274,15 @@ def test_generation_config_includes_style_profile_and_landscape_dimensions():
     assert payload["building_grouping_enabled"] is False
     window.building_grouping = Check(True)
     assert MemoryMapWindow._generation_config_payload(window)["building_grouping_enabled"] is True
+    window.print_optimized = Check(True)
+    window.building_line_width = Value(0.42)
+    window.filter_residential = Check(True)
+    window.residential_width = Value(2.0)
+    payload = MemoryMapWindow._generation_config_payload(window)
+    assert payload["building_generalization_mode"] == "print_optimized"
+    assert payload["line_width_mm"] == 0.42
+    assert payload["residential_min_width_mm"] == 0.0
+
 
 
 def test_optional_border_defaults_to_full_extent_and_enables_margin_when_checked():
@@ -320,3 +335,16 @@ def test_route_clearance_is_independent_of_blank_trim():
     assert MemoryMapWindow._route_padding(window) == pytest.approx(5.6)
     window.flat_border = Value(True)
     assert MemoryMapWindow._route_padding(window) == pytest.approx(.6)
+
+
+def test_desktop_smoke_mode_dispatches_without_normal_launch(monkeypatch, tmp_path):
+    from memorymap_pipeline.desktop import run
+    calls = []
+    fake = types.ModuleType("memorymap_pipeline.desktop.smoke_test")
+    fake.run = lambda path: calls.append(path) or 0
+    monkeypatch.setitem(sys.modules, "memorymap_pipeline.desktop.smoke_test", fake)
+    target = str(tmp_path / "smoke.json")
+    monkeypatch.setattr(sys, "argv", ["Trace Studio.exe", "--smoke-test", target])
+    assert run() == 0 and calls == [target]
+    monkeypatch.setattr(sys, "argv", ["Trace Studio.exe", "--smoke-test"])
+    assert run() == 2

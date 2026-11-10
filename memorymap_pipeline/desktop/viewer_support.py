@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from urllib.parse import urlencode
 
-
 VIEWER_ASSET_NAMES = (
     "index.html",
     "three.min.js",
@@ -49,9 +48,13 @@ def placeholder_html(message: str = "Generate a map to view its 3D preview.") ->
         .replace('"', "&quot;")
     )
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>
-    html,body{{height:100%;margin:0;background:#252b31;color:#dce3e7;font:14px system-ui}}
+    html,body{{height:100%;margin:0;background:#f7f4ef;color:#656b6d;font:14px 'Segoe UI',system-ui}}
     body{{display:grid;place-items:center}}div{{text-align:center;max-width:420px;padding:24px}}
-    </style></head><body><div>{safe}</div></body></html>"""
+    </style></head><body><div>{safe}</div><script>
+    window.setStudioTheme=function(theme){{
+      document.body.style.background=theme==='dark'?'#252b31':'#f7f4ef';
+      document.body.style.color=theme==='dark'?'#dce3e7':'#656b6d';
+    }};</script></body></html>"""
 
 
 __all__ = [

@@ -35,8 +35,8 @@ Notes:
   keeping the orange route continuous, supported, and 1.2 mm wide by default.
 - Route faces are locally refined to a 2.4 mm maximum edge before terrain draping, preventing
   long triangulation diagonals from becoming thin fins near bends or converging segments.
-- Building heights follow the physical map scale by default; only unusually tall outliers are adaptively compressed to the GUI maximum (25 mm by default, 31.75 mm hard limit).
-- Buildings retain at least 1.2 mm of visible height by default, keeping dense urban footprints legible as structures instead of nearly flat surface patches.
+- Building heights default to the existing architectural-relief tiers. Opt-in proportional mode maps source heights to the horizontal map scale.
+- The Building heights panel adds a multiplier and optional final visible minimum/maximum, including roofs. These are separate from the legacy scale-adjusted relief ceiling.
 - Urban water solids are 0.6 mm thick: 0.4 mm is embedded into structural support and
   0.2 mm remains exclusively visible. A minimum 0.4 mm base-material bottom skin prevents
   water from appearing on the underside. Landscape surface dimensions are described below.
@@ -296,6 +296,13 @@ python -m memorymap_pipeline.desktop
 
 The desktop application uses PySide6 and Qt WebEngine. GPX parsing and 3MF generation
 run directly inside the application; no localhost server or external browser is required.
+The workspace opens in a warm light theme. **Dark mode** in the upper-right header
+switches the controls, map, and 3D viewer and remembers the preference on this computer;
+it does not change exported model colors. Settings are collapsible in the left sidebar.
+Generation, rebuild, and save actions stay visible in the bottom bar while scrolling.
+**Generation details** expands the status/warnings drawer; warnings open it automatically.
+The primary action retains its existing **Update changed layers** behavior after generation.
+
 The map itself uses online MapLibre/OpenStreetMap tiles, so map imagery and OSM layer
 downloads still require an internet connection. A newly loaded route and orientation change
 reserve 6 mm between the route extents and the displayed print frame. **Zoom in** and
@@ -306,8 +313,32 @@ The Layer colors panel offers Urban Classic, Landscape Classic, Heritage, Galler
 Concrete, Nocturne, Ridgeline Sage, Desert Archive, Coastal Limestone, Deco After Dark,
 Meridian Atlas, and Vector Lab collections. Each base, route, road, building, water, and
 landscape swatch can also be changed independently; an individual edit switches the
-collection to Custom and updates both the live preview and the material color embedded
-in the generated 3MF.
+collection to Custom. Colors update the preview immediately and are applied by
+**Save result as...** without regenerating geometry.
+
+### Updating individual layers
+
+After generating a map, change settings and choose **Update changed layers**.
+Geometry controls are draft settings. The app keeps the last successful model and
+its matching preview available to save, even while regenerating or if regeneration
+fails. A pending-edits message appears in the output. Only a successful generation
+replaces that result, using the settings captured when generation started.
+
+- Finish and accent colors update the preview immediately. Saving changes only
+  the 3MF material colors and creates a matching audit, without rebuilding meshes.
+  Pending height/width edits remain unapplied, and the original generated file is preserved.
+- Route height rebuilds the route and its markers while reusing roads, buildings,
+  terrain, water, and base geometry.
+- Route width rebuilds the route and dependent road/building clearance geometry.
+  Road source data is reused, without downloading or reconstructing the OSM graph.
+- Road widths rebuild roads and dependent buildings, retaining the route and base.
+- Building height controls rebuild buildings while retaining other layers.
+
+Changes to the frame, GPX, source files, style, or other settings conservatively
+invalidate affected stages. Unrecognized settings default to rebuilding geometry.
+**Rebuild all layers** discards session reuse and computes the complete map again;
+normal disk caches for downloaded data still apply. Layer reuse lasts for the
+current app session and is not embedded in saved project files.
 
 ### Generated 3D preview
 
@@ -327,6 +358,50 @@ not the exported 3MF.
 The 3D preview is a geometry inspection tool, **not a slicer or toolpath preview**. Bambu
 Studio is still required to inspect layers, bridges and overhangs, filament changes, purge
 behavior, supports, and printer-specific toolpaths.
+
+### Building height controls and saved projects
+
+In **Building heights**, choose **Architectural relief (current style)** to keep the
+existing tier mapping, or **Proportional to map scale** to use source metres times
+the horizontal map scale. The multiplier applies once, followed by the optional
+minimum and maximum in millimetres. Both limits are off by default. Proportional
+1x with limits off preserves source proportions; missing source heights still use
+classification estimates. These settings do not alter terrain exaggeration.
+
+Limits include roofs and apply to the top of each connected parent/part assembly
+above its shared ground datum, excluding embedding. Parts scale together, preserving
+relative levels; lower parts need not individually reach an assembly's minimum.
+Grouped buildings retain their existing shared-mass policy. Stadium recipes scale
+as a whole. Very small proportional features still need review in your slicer.
+
+For the DC Half Marathon, try **Proportional to map scale**, **2x**, with both limits
+off. The cached Pentagon source is 23 m: at the fitted 190 x 240 mm frame this gives
+1.574 mm, compared with 7.954 mm in architectural relief at its tested 26 mm ceiling.
+Exact results depend on the selected geographic frame and source data.
+
+Use **Save project...** / **Open project...** to retain the frame, GPX reference,
+layer settings and height controls. The project references the GPX; keep that file
+available. Older project versions retain legacy height behavior. Changing height
+settings leaves the generated map saveable: choose **Update changed layers** to apply
+the edits. **Reset building heights** restores the defaults.
+
+JSON configuration supports:
+
+```json
+{
+  "building_height_mode": "proportional",
+  "building_height_multiplier": 2.0,
+  "building_height_min_mm": null,
+  "building_height_max_mm": null
+}
+```
+
+Multipliers and enabled limits must be finite and positive; minimum cannot exceed
+maximum. The old `max_print_height_mm` remains a scale-adjusted relief control, not
+a final cap. Active height controls produce a `.audit.json` sidecar with source
+height provenance, resolved heights and assembly floor/cap counts. Save result as
+copies that sidecar with the model. Individual building overrides and new category
+filters are not part of these global controls.
 
 ### Building parts and roofs
 
@@ -382,7 +457,14 @@ To build a distributable Windows executable, install the packaging extra and run
 ```powershell
 python -m pip install -e ".[desktop,package]"
 pyinstaller --noconfirm --clean memorymap-desktop.spec
+./tools/smoke_desktop.ps1 -Executable "dist/Trace Studio.exe"
 ```
+
+The smoke check starts a hidden native window, generates a synthetic offline map,
+exports its 3MF and verifies the real WebEngine preview. It writes
+`dist/startup-smoke.json` and must pass before distributing the executable. The
+packager excludes `icuuc.dll` so Qt uses the Windows system ICU API rather than an
+incompatible same-named DLL from build-host tools.
 
 The finished executable is written to `dist\Trace Studio.exe`. The `build/`, `dist/`, and
 `*.exe` paths remain ignored by Git: source code, dependencies, and the PyInstaller spec
@@ -429,3 +511,12 @@ the course; **Flat trim around map** and **Trim width (mm)** control a separate 
 border. For the Chicago benchmark use Portrait, 190 × 240 mm, route clearance 5 mm,
 route width 1.2 mm and no flat trim. Manually zooming or panning the frame changes the
 fitted clearance.
+
+## Print-optimized buildings
+
+Trace Studio has an opt-in **Print-optimized buildings** control for simplifying,
+grouping and selectively omitting details at the final print scale. It includes
+unclassified low-rise footprints, protects significant structures, and prevents
+buildings from cutting the route. Set the printer line width to match the slicer.
+Optimized saves include a companion `.audit.json` with source decisions and settings.
+Manual behavior remains the default. See [Phase 2 policy and validation](benchmarks/building-phase2/README.md).
