@@ -26,6 +26,37 @@ from memorymap_pipeline.mesh import build_base_plate, export_3mf, route_mesh_fro
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+@pytest.mark.parametrize("acquisition_failed", [True, False])
+def test_road_failure_reports_cause_without_export(tmp_path, monkeypatch, acquisition_failed):
+    def failed_roads(**kwargs):
+        if acquisition_failed:
+            kwargs["acquisition_stats"].update(state="failed", error="DNS lookup failed")
+        else:
+            kwargs["acquisition_stats"].update(state="complete", source_count=1)
+            kwargs["processing_stats"].update(processing_error="Triangulation failed")
+        return None, None
+
+    monkeypatch.setattr(generation, "download_and_build_roads", failed_roads)
+    monkeypatch.setattr(generation, "_configure_packaged_networking", lambda: None)
+    route = load_route_from_gpx(FIXTURES / "frame_route.gpx")
+    output = tmp_path / "failed.3mf"
+    request = generation.GenerationRequest(
+        route=route, frame=MapFrame.fit_route(route.points, 120, 90), output_path=output,
+        include_buildings=False, map_style="street_grid", config={"water_enabled": False},
+    )
+    with pytest.raises(generation.LayerGenerationError) as raised:
+        generation.generate_memory_map(request)
+    assert raised.value.layer_states == {"roads": "failed"}
+    if acquisition_failed:
+        assert "Road data acquisition failed: DNS lookup failed" in str(raised.value)
+        assert "polygon fragments" not in str(raised.value)
+    else:
+        assert "Road geometry processing failed" in str(raised.value)
+        assert "Triangulation failed" in str(raised.value)
+    assert not output.exists()
+    assert not output.with_suffix(".audit.json").exists()
+
+
 def test_optional_border_uses_full_plate_extents_when_disabled() -> None:
     frame = MapFrame(
         center_lat=29.76,
@@ -263,6 +294,11 @@ def test_full_generation_uses_frame_for_every_local_layer(tmp_path):
     assert result.output_path == output
     assert output.is_file()
     assert progress and progress[-1] == 100
+    assert progress == sorted(progress)
+    assert any(55 < value < 85 for value in progress)
+    stage_seconds = result.stats["building_generalization"]["stage_seconds"]
+    assert {"source_loading", "footprint_preparation", "extrusion", "width_diagnostics", "assembly"} <= stage_seconds.keys()
+    assert all(value >= 0 for value in stage_seconds.values())
     assert result.stats["roads"] > 0
     assert result.stats["buildings"] == 2  # third footprint is entirely east of the frame
     height_distribution = result.stats["building_height_distribution"]
