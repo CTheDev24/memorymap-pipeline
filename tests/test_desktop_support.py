@@ -256,6 +256,9 @@ def test_generation_config_includes_style_profile_and_landscape_dimensions():
     window.layer_colors = {"water": "#102030"}
     window.start_marker = Check(True)
     window.finish_marker = Check(False)
+    window.finish = types.SimpleNamespace(currentData=lambda: "Gallery")
+    window.route_accent = types.SimpleNamespace(currentData=lambda: "Signal Orange")
+    window.custom_route_color = "#F7591F"
 
     payload = MemoryMapWindow._generation_config_payload(window)
 

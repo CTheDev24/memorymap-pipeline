@@ -1,4 +1,5 @@
 from pathlib import Path
+import ssl
 
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 
@@ -10,6 +11,12 @@ datas = [
     (str(package_root / "data" / "landmarks.v1.json"), "memorymap_pipeline/data"),
     (str(package_root / "desktop" / "viewer"), "memorymap_pipeline/desktop/viewer"),
 ]
+# The build runtime may load an additional certificate trust policy beside
+# ssl.py when constructing SSLContext. PyInstaller finds Python imports but
+# cannot infer this PEM dependency. Preserve it beside the frozen ssl module.
+ssl_policy = Path(ssl.__file__).with_name("codex-rejected-cas.pem")
+if ssl_policy.is_file():
+    datas.append((str(ssl_policy), "."))
 datas += collect_data_files("rasterio")
 datas += copy_metadata("osmnx", recursive=True)
 hiddenimports = [

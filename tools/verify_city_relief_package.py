@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import marshal
+import ssl
 import sys
 from pathlib import Path
 from types import CodeType
@@ -40,6 +41,7 @@ for name in [
     "building_heights",
     "city_relief",
     "generation",
+    "generation_cache",
     "map_styles",
     "street_selection",
     "roads",
@@ -48,6 +50,7 @@ for name in [
     "config",
     "desktop.__init__",
     "desktop.project",
+    "desktop.materials",
     "desktop.window",
     "desktop.worker",
     "desktop.automation",
@@ -71,6 +74,13 @@ for asset in ["data/landmarks.v1.json", "desktop/viewer/index.html"]:
     source = (Path("memorymap_pipeline") / asset).read_bytes()
     assets[asset] = {
         "matches_source": packed == source,
+        "sha256": hashlib.sha256(packed).hexdigest(),
+    }
+ssl_policy = Path(ssl.__file__).with_name("codex-rejected-cas.pem")
+if ssl_policy.is_file():
+    packed = archive.extract(ssl_policy.name)
+    assets[ssl_policy.name] = {
+        "matches_source": packed == ssl_policy.read_bytes(),
         "sha256": hashlib.sha256(packed).hexdigest(),
     }
 report = {

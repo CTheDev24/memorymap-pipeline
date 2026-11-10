@@ -14,7 +14,7 @@ def run(report_path: str) -> int:
     destination.parent.mkdir(parents=True, exist_ok=True)
     work = destination.parent / (destination.stem + "-files")
     work.mkdir(exist_ok=True)
-    report = {"passed": False, "stage": "Qt import", "frozen": bool(getattr(sys, "frozen", False))}
+    report = {"passed": False, "stage": "TLS initialization", "frozen": bool(getattr(sys, "frozen", False))}
 
     def record(**values):
         report.update(values)
@@ -27,6 +27,7 @@ def run(report_path: str) -> int:
     os.environ["MPLCONFIGDIR"] = str(work / "mpl-cache")
     record()
     try:
+        record(tls=_check_tls(), stage="Qt import")
         from PySide6.QtCore import Qt, QTimer, qVersion
         from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineUrlRequestInterceptor
         from PySide6.QtWidgets import QApplication
@@ -57,8 +58,9 @@ def run(report_path: str) -> int:
         window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         window.show()
         record(stage="offline generation", window_created=True)
-        model, preview = _generate_fixture(work)
-        record(stage="WebEngine preview", model_exported=str(model), preview_exported=str(preview))
+        model, preview, updates = _generate_fixture(work)
+        record(stage="WebEngine preview", model_exported=str(model), preview_exported=str(preview),
+               layer_updates=updates)
         window.preview_view.loadFinished.connect(
             lambda ok: record(page_load_ok=ok, page_url=window.preview_view.url().toString())
         )
@@ -67,6 +69,22 @@ def run(report_path: str) -> int:
         )
         window._generation_height_revision = window._height_revision
         window.set_result(str(model), str(preview))
+        window.route_width.setValue(window.route_width.value() + 0.1)
+        if not window.save.isEnabled() or window.result_path != model:
+            raise ValueError("Draft settings discarded the generated model or disabled Save")
+        record(draft_settings_preserve_result=True)
+        color_revision = window._height_revision
+        window.route_accent.setCurrentIndex(window.route_accent.findData("Volt Lime"))
+        if window._height_revision != color_revision:
+            raise ValueError("Color editing incorrectly invalidated geometry")
+        from .project import copy_generation_result
+
+        colored_model = work / "live-colors.3mf"
+        copy_generation_result(model, colored_model, layer_colors=dict(window.layer_colors))
+        colored_audit = json.loads(colored_model.with_suffix(".audit.json").read_text())
+        if colored_audit["settings"]["layer_colors"]["route"] != "#C7FF00":
+            raise ValueError("Live color was not saved without regeneration")
+        record(live_colors_without_regeneration=True)
         timer = QTimer(app)
         timer.setInterval(250)
 
@@ -109,10 +127,26 @@ def run(report_path: str) -> int:
         return 1
 
 
-def _generate_fixture(work: Path) -> tuple[Path, Path]:
+def _check_tls() -> dict:
+    """Exercise the requests TLS setup without depending on an online server."""
+    import ssl
+
+    import certifi
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=certifi.where())
+    if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+        raise ValueError("Packaged TLS certificate and hostname verification must remain enabled")
+    return {"initialized": True, "certificate_verification": True, "hostname_verification": True}
+
+
+def _generate_fixture(work: Path) -> tuple[Path, Path, dict]:
+    from dataclasses import replace
+
     import numpy as np
 
     from ..generation import GenerationRequest, generate_memory_map
+    from ..generation_cache import GenerationCache
     from ..gpx_loader import Route, RoutePoint
     from ..map_frame import MapFrame
     from .preview import export_preview_glb
@@ -140,18 +174,33 @@ def _generate_fixture(work: Path) -> tuple[Path, Path]:
         ),
         encoding="utf-8",
     )
-    result = generate_memory_map(
-        GenerationRequest(
+    request = GenerationRequest(
             route=route,
             frame=frame,
             output_path=work / "smoke.3mf",
             include_roads=False,
             buildings_file=source,
             config={"building_height_mode": "proportional", "building_height_multiplier": 2},
-        )
     )
+    cache = GenerationCache()
+    result = generate_memory_map(request, cache=cache)
     if result.buildings_mesh is None or abs(result.buildings_mesh.bounds[1, 2] - 2) > 1e-6:
         raise ValueError("Packaged proportional-height generation produced the wrong roof height")
+    taller_request = replace(request, route_height_mm=5.0, output_path=work / "route-update.3mf")
+    taller = generate_memory_map(taller_request, cache=cache)
+    if cache.built != ["route"] or abs(taller.route_mesh.bounds[1, 2] - 5.0) > 1e-6:
+        raise ValueError("Packaged route-height update rebuilt unrelated layers or lost its height")
+    for name in ("base", "buildings"):
+        if not np.array_equal(result.meshes[name].vertices, taller.meshes[name].vertices):
+            raise ValueError("Route-height update changed an unrelated mesh")
+    recolored = generate_memory_map(
+        replace(taller_request, output_path=work / "color-update.3mf",
+                config={**taller_request.config, "layer_colors": {"route": "#123456"}}),
+        cache=cache,
+    )
+    if cache.built or recolored.route_mesh.visual.face_colors[0, :3].tolist() != [18, 52, 86]:
+        raise ValueError("Packaged color update rebuilt geometry or lost its color")
+    updates = {"route_height_only": True, "colors_without_geometry": True}
     empty_roads = work / "roads.geojson"
     empty_roads.write_text(json.dumps({"type": "FeatureCollection", "features": []}))
     city = generate_memory_map(
@@ -173,4 +222,4 @@ def _generate_fixture(work: Path) -> tuple[Path, Path]:
         raise ValueError("Packaged City relief building mesh failed closure checks")
     preview = work / "smoke.glb"
     export_preview_glb(result.meshes, preview)
-    return result.output_path, preview
+    return result.output_path, preview, updates

@@ -32,11 +32,13 @@ def build_identity():
         "map_styles",
         "street_selection",
         "generation",
+        "generation_cache",
         "roads",
         "mesh",
         "printability",
         "config",
         "desktop.project",
+        "desktop.materials",
         "desktop.window",
         "desktop.worker",
     ):

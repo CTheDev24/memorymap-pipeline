@@ -306,8 +306,32 @@ The Layer colors panel offers Urban Classic, Landscape Classic, Heritage, Galler
 Concrete, Nocturne, Ridgeline Sage, Desert Archive, Coastal Limestone, Deco After Dark,
 Meridian Atlas, and Vector Lab collections. Each base, route, road, building, water, and
 landscape swatch can also be changed independently; an individual edit switches the
-collection to Custom and updates both the live preview and the material color embedded
-in the generated 3MF.
+collection to Custom. Colors update the preview immediately and are applied by
+**Save result as...** without regenerating geometry.
+
+### Updating individual layers
+
+After generating a map, change settings and choose **Update changed layers**.
+Geometry controls are draft settings. The app keeps the last successful model and
+its matching preview available to save, even while regenerating or if regeneration
+fails. A pending-edits message appears in the output. Only a successful generation
+replaces that result, using the settings captured when generation started.
+
+- Finish and accent colors update the preview immediately. Saving changes only
+  the 3MF material colors and creates a matching audit, without rebuilding meshes.
+  Pending height/width edits remain unapplied, and the original generated file is preserved.
+- Route height rebuilds the route and its markers while reusing roads, buildings,
+  terrain, water, and base geometry.
+- Route width rebuilds the route and dependent road/building clearance geometry.
+  Road source data is reused, without downloading or reconstructing the OSM graph.
+- Road widths rebuild roads and dependent buildings, retaining the route and base.
+- Building height controls rebuild buildings while retaining other layers.
+
+Changes to the frame, GPX, source files, style, or other settings conservatively
+invalidate affected stages. Unrecognized settings default to rebuilding geometry.
+**Rebuild all layers** discards session reuse and computes the complete map again;
+normal disk caches for downloaded data still apply. Layer reuse lasts for the
+current app session and is not embedded in saved project files.
 
 ### Generated 3D preview
 
@@ -351,8 +375,8 @@ Exact results depend on the selected geographic frame and source data.
 Use **Save project...** / **Open project...** to retain the frame, GPX reference,
 layer settings and height controls. The project references the GPX; keep that file
 available. Older project versions retain legacy height behavior. Changing height
-settings invalidates the previous preview and disables saving its model: regenerate
-to update both. **Reset building heights** restores the existing defaults.
+settings leaves the generated map saveable: choose **Update changed layers** to apply
+the edits. **Reset building heights** restores the defaults.
 
 JSON configuration supports:
 

@@ -104,18 +104,19 @@ def test_project_height_roundtrip_and_legacy_defaults():
     assert restored.building_height_min_mm is None and restored.building_height_max_mm is None
 
 
-def test_stale_generation_is_not_presented_or_saved(tmp_path):
-    pytest.importorskip("PySide6")
-    from memorymap_pipeline.desktop.window import MemoryMapWindow
-    warnings, enabled = [], []
-    window = SimpleNamespace(
-        _height_revision=2, _generation_height_revision=1, _result_height_revision=1,
-        result_path=None, save=SimpleNamespace(setEnabled=enabled.append), add_warning=warnings.append,
-    )
-    MemoryMapWindow.set_result(window, str(tmp_path / 'old.3mf'))
-    assert window.result_path is None and enabled == [False]
-    MemoryMapWindow.save_result(window)
-    assert len(warnings) == 2
+def test_completed_generation_uses_its_snapshot_despite_later_edits(desktop_window, tmp_path):
+    window = desktop_window
+    revision = window._height_revision
+    window._generation_height_revision = revision
+    window._generation_layer_colors = dict(window.layer_colors)
+    window.route_width.setValue(2.0)
+    output = tmp_path / "completed.3mf"
+    output.write_bytes(b"generated with captured settings")
+    window.set_result(str(output))
+    assert window.result_path == output and window.save.isEnabled()
+    assert window._result_height_revision == revision
+    assert window._height_revision != revision
+    assert "Inputs changed" in window.warnings.toPlainText()
 
 
 @pytest.fixture
@@ -156,7 +157,7 @@ def desktop_window(monkeypatch):
     app.processEvents()
 
 
-def test_desktop_restores_height_settings_and_invalidates_old_result(desktop_window, tmp_path):
+def test_desktop_restores_height_settings_and_keeps_generated_result(desktop_window, tmp_path):
     from pathlib import Path
 
     from memorymap_pipeline.gpx_loader import load_route_from_gpx
@@ -184,14 +185,15 @@ def test_desktop_restores_height_settings_and_invalidates_old_result(desktop_win
     window.set_result(str(output))
     assert window.save.isEnabled()
     window.building_height_multiplier.setValue(1)
-    assert not window.save.isEnabled()
-    assert "Regenerate" in window.preview_view.html
+    assert window.save.isEnabled()
+    assert window.generate.text() == "Update changed layers"
+    assert "generated map can be saved" in window.progress.format()
     window.building_height_min.setValue(3)
     with pytest.raises(ValueError, match="Minimum"):
         window._generation_config_payload()
     window._reset_building_heights()
     assert window._height_config() == BuildingHeightPolicy().config()
-    assert not window.save.isEnabled()
+    assert window.save.isEnabled()
 
 
 def test_desktop_map_styles_restore_per_style_settings_and_hide_unrelated_controls(desktop_window):
@@ -217,16 +219,188 @@ def test_desktop_map_styles_restore_per_style_settings_and_hide_unrelated_contro
     assert window.road_width_controls["local"].value() == .65
 
 
-def test_desktop_road_width_change_rejects_inflight_result(desktop_window, tmp_path):
+def test_desktop_road_width_change_keeps_completed_snapshot(desktop_window, tmp_path):
     window = desktop_window
     output = tmp_path / "previous.3mf"
     output.write_bytes(b"previous model")
     window._generation_height_revision = window._height_revision
     window.road_width_controls["local"].setValue(.7)
     window.set_result(str(output))
-    assert not window.save.isEnabled()
-    assert window.result_path is None
-    assert "Geometry settings changed" in window.warnings.toPlainText()
+    assert window.save.isEnabled()
+    assert window.result_path == output
+    assert "Inputs changed" in window.warnings.toPlainText()
+
+
+def test_layer_updates_preserve_preview_and_explicit_rebuild_clears_cache(desktop_window, tmp_path, monkeypatch):
+    window = desktop_window
+    output = tmp_path / "previous.3mf"
+    output.write_bytes(b"previous model")
+    window._generation_height_revision = window._height_revision
+    window.set_result(str(output))
+    window.preview_view.setHtml("existing preview")
+    window.route_height.setCurrentIndex(window.route_height.findData(5.0))
+    assert window.preview_view.html == "existing preview"
+    assert window.warnings.toPlainText().count("Inputs changed.") == 1
+    assert window.generate.text() == "Update changed layers"
+    assert window.save.isEnabled()
+    revision = window._height_revision
+    window._finish_changed()
+    assert window._height_revision == revision
+    assert window.preview_view.html == "existing preview"
+    cache = window._generation_cache
+    cache.store("probe", "key", {"value": 1})
+    calls = []
+    monkeypatch.setattr(window, "request_generation", lambda: calls.append(cache.restore("probe", "key")))
+    window._rebuild_all_layers()
+    assert calls == [None]
+
+
+def test_save_after_edits_copies_generated_model_and_matching_audit(desktop_window, tmp_path, monkeypatch):
+    from memorymap_pipeline.desktop import window as ui
+
+    window = desktop_window
+    old = tmp_path / "generated.3mf"
+    old.write_bytes(b"original generated model")
+    old.with_suffix(".audit.json").write_text('{"settings":{"route_height_mm":2}}')
+    window._generation_height_revision = window._height_revision
+    window.set_result(str(old))
+    window.route_height.setCurrentIndex(window.route_height.findData(5.0))
+    saved = tmp_path / "saved.3mf"
+    # A new result can arrive while the Save dialog is open. Save the file that
+    # was selected when the dialog opened, together with that file's audit.
+    replacement = tmp_path / "replacement.3mf"
+    replacement.write_bytes(b"new generated model")
+    def choose(*args):
+        window.result_path = replacement
+        return str(saved), "3MF (*.3mf)"
+    monkeypatch.setattr(ui.QFileDialog, "getSaveFileName", choose)
+    window.save_result()
+    assert saved.read_bytes() == old.read_bytes()
+    assert saved.with_suffix(".audit.json").read_bytes() == old.with_suffix(".audit.json").read_bytes()
+
+
+def test_failed_regeneration_keeps_save_and_preview(desktop_window, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from memorymap_pipeline.desktop import window as ui
+    from memorymap_pipeline.gpx_loader import load_route_from_gpx
+
+    window = desktop_window
+    route_path = Path("tests/fixtures/frame_route.gpx")
+    project = DesktopProject(MapFrame(29.76, -95.37, 180, 140, 120, 90), gpx_path=str(route_path))
+    window._apply_project(project, route_path, load_route_from_gpx(route_path))
+    old = tmp_path / "successful.3mf"
+    old.write_bytes(b"successful map")
+    window._generation_height_revision = window._height_revision
+    window.set_result(str(old))
+    window.preview_view.setHtml("generated preview")
+    def invalid_settings():
+        assert window.save.isEnabled()
+        raise ValueError("Invalid draft settings")
+    monkeypatch.setattr(window, "_generation_config_payload", invalid_settings)
+    monkeypatch.setattr(ui.QMessageBox, "critical", lambda *args: None)
+    window.request_generation()
+    assert window.result_path == old and window.save.isEnabled()
+    assert window.preview_view.html == "generated preview"
+    assert "still available to save" in window.warnings.toPlainText()
+
+
+def test_colors_update_preview_without_dirtying_geometry(desktop_window, tmp_path, monkeypatch):
+    window = desktop_window
+    old = tmp_path / "successful.3mf"
+    old.write_bytes(b"successful map")
+    window._generation_height_revision = window._height_revision
+    window.set_result(str(old))
+    generated_colors = dict(window._result_layer_colors)
+    revision = window._height_revision
+    scripts = []
+    monkeypatch.setattr(type(window.preview_view.page()), "runJavaScript", lambda self, script: scripts.append(script))
+    window.finish.setCurrentIndex((window.finish.currentIndex() + 1) % window.finish.count())
+    assert window.layer_colors != generated_colors
+    assert scripts and json.dumps(window.layer_colors) in scripts[-1]
+    assert window._height_revision == revision
+    assert window.save.isEnabled()
+    window._apply_palette_to_preview()
+    assert json.dumps(window.layer_colors) in scripts[-1]
+    assert window._result_layer_colors == generated_colors
+
+
+def test_save_applies_live_colors_but_not_pending_height(desktop_window, tmp_path, monkeypatch):
+    import re
+    import zipfile
+
+    from memorymap_pipeline import generation
+    from memorymap_pipeline.desktop import window as ui
+    from memorymap_pipeline.gpx_loader import load_route_from_gpx
+
+    window = desktop_window
+    source = tmp_path / "generated.3mf"
+    generation.generate_memory_map(generation.GenerationRequest(
+        route=load_route_from_gpx("tests/fixtures/frame_route.gpx"),
+        frame=MapFrame(29.76, -95.37, 180, 140, 120, 90, 5), output_path=source,
+        include_roads=False, include_buildings=False,
+        config={"layer_colors": dict(window.layer_colors)},
+    ))
+    window._generation_height_revision = window._height_revision
+    window.set_result(str(source))
+    window.route_height.setCurrentIndex(window.route_height.findData(5.0))
+    window.route_accent.setCurrentIndex(window.route_accent.findData("Volt Lime"))
+    target = tmp_path / "saved.3mf"
+    monkeypatch.setattr(ui.QFileDialog, "getSaveFileName", lambda *args: (str(target), "3MF (*.3mf)"))
+    monkeypatch.setattr(generation, "generate_memory_map", lambda *args, **kwargs: pytest.fail("Color save regenerated geometry"))
+    window.save_result()
+    audit = json.loads(target.with_suffix(".audit.json").read_text())
+    assert audit["settings"]["layer_colors"]["route"] == "#C7FF00"
+    assert audit["statistics"]["route_height_mm"] == 2.0
+    def geometry(path):
+        with zipfile.ZipFile(path) as archive:
+            data = archive.read(next(n for n in archive.namelist() if n.endswith(".model")))
+        return re.sub(rb"<basematerials\b.*?</basematerials>", b"", data, flags=re.DOTALL)
+    assert geometry(source) == geometry(target)
+    assert window.save.isEnabled() and window.result_path == source
+
+
+def test_cache_is_reused_across_successive_desktop_workers(desktop_window, tmp_path):
+    from dataclasses import fields, replace
+    from pathlib import Path
+    from time import monotonic, sleep
+
+    from PySide6.QtCore import QThread
+    from PySide6.QtWidgets import QApplication
+
+    from memorymap_pipeline.desktop.worker import GenerationWorker
+    from memorymap_pipeline.generation import GenerationRequest
+    from memorymap_pipeline.gpx_loader import load_route_from_gpx
+
+    initial = GenerationRequest(
+        route=load_route_from_gpx("tests/fixtures/frame_route.gpx"),
+        frame=MapFrame(29.76, -95.37, 180, 140, 120, 90, 5),
+        output_path=tmp_path / "initial.3mf", map_style="street_grid",
+        include_buildings=False, roads_file=Path("tests/fixtures/frame_roads.geojson"),
+    )
+    cache = desktop_window._generation_cache
+    for request in (initial, replace(initial, route_height_mm=5.0, output_path=tmp_path / "update.3mf")):
+        completed, errors = [], []
+        thread = QThread()
+        worker = GenerationWorker({f.name: getattr(request, f.name) for f in fields(request)}, cache=cache)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.completed.connect(lambda model, preview: completed.append(model))
+        worker.failed.connect(errors.append)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.start()
+        deadline = monotonic() + 30
+        while thread.isRunning() and monotonic() < deadline:
+            QApplication.processEvents()
+            sleep(.002)
+        finished = not thread.isRunning()
+        thread.quit()
+        thread.wait()
+        QApplication.processEvents()
+        assert finished and not errors, errors
+        assert completed == [str(request.output_path)]
+    assert cache.built == ["route"]
 
 
 def test_terrain_road_context_survives_switch_and_project_roundtrip(desktop_window, tmp_path):

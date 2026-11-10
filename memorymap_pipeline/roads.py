@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Iterable, Mapping
@@ -377,6 +378,7 @@ def download_and_build_roads(
     class_meshes_out: dict | None = None,
     adaptive_streets: bool = False,
     street_spacing_mm: float = .7,
+    source_cache=None,
 ) -> tuple[geom.base.BaseGeometry | None, object | None]:
     """Download OSM drivable roads within bbox (lat_min, lat_max, lon_min, lon_max), buffer them
     using widths from road_widths (mm). ``road_height_mm`` is the visible height above
@@ -388,50 +390,96 @@ def download_and_build_roads(
         acquisition_stats.update(state="failed", source_count=0)
     raised_polys = []
     # If a local roads file is provided, use geopandas to load it instead of OSMnx
-    LineString = None
-    if roads_file is not None:
-        try:
-            import geopandas as gpd
-            from shapely.geometry import LineString
+    LineString = geom.LineString
+    source_key = None
+    cached_source = None
+    if source_cache is not None:
+        from .generation_cache import fingerprint, source_identity
 
-            edges = gpd.read_file(roads_file)
-            # Expect the GeoDataFrame to contain LineString geometries
-        except Exception as exc:
-            logging.warning("Failed to read local roads file %s: %s", roads_file, exc)
-            return None, None
-    else:
-        try:
-            import osmnx as ox
-            from shapely.geometry import LineString
-        except Exception as exc:  # pragma: no cover - optional dependency
-            logging.warning("OSMnx not available or failed to import: %s", exc)
-            return None, None
-
-        edges = None
-        for endpoint in OVERPASS_ENDPOINTS:
+        source_key = fingerprint((bbox, center_lat, center_lon, radius_m, network_type,
+                                  source_identity(roads_file)))
+        cached_source = source_cache.restore("road_source", source_key, copy=False)
+    if cached_source is None:
+        if roads_file is not None:
             try:
-                ox.settings.overpass_endpoint = endpoint
-                if radius_m is not None:
-                    G = ox.graph_from_point(
-                        (center_lat, center_lon), dist=radius_m, network_type=network_type
-                    )
-                else:
-                    lat_min, lat_max, lon_min, lon_max = bbox
-                    bbox_tuple = (lat_max, lat_min, lon_max, lon_min)
-                    G = ox.graph_from_bbox(bbox_tuple, network_type=network_type)
-                edges = ox.graph_to_gdfs(G, nodes=False, edges=True, fill_edge_geometry=True)
-                break
-            except Exception as exc:
-                logging.warning("Failed to download OSM data via %s: %s", endpoint, exc)
-                edges = None
+                import geopandas as gpd
+                from shapely.geometry import LineString
 
-        if edges is None:
-            return None, None
+                edges = gpd.read_file(roads_file)
+                # Expect the GeoDataFrame to contain LineString geometries
+            except Exception as exc:
+                if acquisition_stats is not None:
+                    acquisition_stats["error"] = str(exc)
+                logging.warning("Failed to read local roads file %s: %s", roads_file, exc)
+                return None, None
+        else:
+            try:
+                import osmnx as ox
+                from shapely.geometry import LineString
+            except Exception as exc:  # pragma: no cover - optional dependency
+                if acquisition_stats is not None:
+                    acquisition_stats["error"] = str(exc)
+                logging.warning("OSMnx not available or failed to import: %s", exc)
+                return None, None
+
+            edges = None
+            # OSMnx 2 uses a base URL and appends /interpreter itself. Assigning
+            # the removed overpass_endpoint setting silently leaves the default
+            # server in use, so every apparent fallback retries the same server.
+            modern_osmnx = hasattr(ox.settings, "overpass_url")
+            endpoint_setting = "overpass_url" if modern_osmnx else "overpass_endpoint"
+            original_endpoint = getattr(ox.settings, endpoint_setting)
+            try:
+                for endpoint in OVERPASS_ENDPOINTS:
+                    try:
+                        setattr(ox.settings, endpoint_setting,
+                                endpoint.removesuffix("/interpreter") if modern_osmnx else endpoint)
+                        if radius_m is not None:
+                            G = ox.graph_from_point(
+                                (center_lat, center_lon), dist=radius_m, network_type=network_type
+                            )
+                        else:
+                            lat_min, lat_max, lon_min, lon_max = bbox
+                            if modern_osmnx:
+                                G = ox.graph_from_bbox(
+                                    (lon_min, lat_min, lon_max, lat_max), network_type=network_type
+                                )
+                            else:
+                                G = ox.graph_from_bbox(
+                                    north=lat_max, south=lat_min, east=lon_max, west=lon_min,
+                                    network_type=network_type,
+                                )
+                        edges = ox.graph_to_gdfs(G, nodes=False, edges=True, fill_edge_geometry=True)
+                        break
+                    except Exception as exc:
+                        if acquisition_stats is not None:
+                            acquisition_stats.setdefault("attempts", []).append(
+                                {"endpoint": endpoint, "error": str(exc)}
+                            )
+                            acquisition_stats["error"] = str(exc)
+                            acquisition_stats["traceback"] = traceback.format_exc()
+                        logging.warning("Failed to download OSM data via %s: %s", endpoint, exc)
+                        edges = None
+            finally:
+                setattr(ox.settings, endpoint_setting, original_endpoint)
+
+            if edges is None:
+                return None, None
+
+    else:
+        edges, saved_stats = cached_source
+        if acquisition_stats is not None:
+            acquisition_stats.update(saved_stats)
 
     if acquisition_stats is not None:
+        acquisition_stats.pop("error", None)
+        acquisition_stats.pop("traceback", None)
         acquisition_stats.update(
             state="complete" if len(edges) else "empty", source_count=len(edges)
         )
+    if source_cache is not None and cached_source is None:
+        source_cache.store("road_source", source_key,
+                           (edges, dict(acquisition_stats or {})), copy=False)
     road_types = set(road_types)
     barrier_types = set(barrier_types)
     buffered_polys = []

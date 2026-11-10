@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,8 +19,17 @@ def generated_model_name(gpx_path: str | Path) -> str:
     return f"{stem or 'memorymap'}.3mf"
 
 
-def copy_generation_result(source: Path, destination: Path) -> None:
+def copy_generation_result(source: Path, destination: Path, *, layer_colors=None,
+                           color_preset=None, color_settings=None) -> None:
     """Copy the optimized model's provenance alongside Save result as."""
+    if layer_colors is not None:
+        from .materials import recolor_generation_result
+
+        try:
+            recolor_generation_result(source, destination, layer_colors, color_preset, color_settings)
+        except (zipfile.BadZipFile, KeyError) as error:
+            raise ValueError("The generated model or audit could not be recolored") from error
+        return
     if source.resolve() == destination.resolve():
         return
     shutil.copy2(source, destination)

@@ -20,6 +20,81 @@ def _indexed_recovery_unavailable(*args):
     raise ValueError("Indexed recovery unavailable in this legacy fallback test")
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("radius", [None, 500.0])
+def test_download_retries_actual_servers_and_restores_settings(monkeypatch, legacy, radius):
+    import sys
+    from types import SimpleNamespace
+
+    import geopandas as gpd
+
+    from memorymap_pipeline.roads import OVERPASS_ENDPOINTS
+
+    setting = "overpass_endpoint" if legacy else "overpass_url"
+    settings = SimpleNamespace(**{setting: "https://original.example/api"})
+    attempts = []
+
+    def graph(*args, **kwargs):
+        attempts.append((getattr(settings, setting), args, kwargs))
+        if len(attempts) == 1:
+            raise ConnectionError("server unavailable")
+        return object()
+
+    ox = SimpleNamespace(settings=settings, graph_from_bbox=graph, graph_from_point=graph,
+                         graph_to_gdfs=lambda *args, **kwargs: gpd.GeoDataFrame())
+    monkeypatch.setitem(sys.modules, "osmnx", ox)
+    stats = {}
+    result = download_and_build_roads(
+        bbox=(32.7, 32.9, -96.9, -96.7), center_lat=32.8, center_lon=-96.8,
+        transform={}, road_types=["residential"], road_widths={}, road_height_mm=.8,
+        acquisition_stats=stats, radius_m=radius,
+    )
+    assert result == (None, None)
+    expected = [url if legacy else url.removesuffix("/interpreter")
+                for url in OVERPASS_ENDPOINTS[:2]]
+    assert [attempt[0] for attempt in attempts] == expected
+    assert getattr(settings, setting) == "https://original.example/api"
+    if radius is not None:
+        assert attempts[0][1] == ((32.8, -96.8),)
+        assert attempts[0][2]["dist"] == radius
+    elif legacy:
+        assert attempts[0][2] == {"north": 32.9, "south": 32.7, "east": -96.7,
+                                  "west": -96.9, "network_type": "all"}
+    else:
+        assert attempts[0][1] == ((-96.9, 32.7, -96.7, 32.9),)
+    assert stats["state"] == "empty"
+    assert "error" not in stats
+    assert "traceback" not in stats
+    assert stats["attempts"][0]["error"] == "server unavailable"
+
+
+def test_download_failure_retains_cause_and_restores_settings(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from memorymap_pipeline.roads import OVERPASS_ENDPOINTS
+
+    settings = SimpleNamespace(overpass_url="https://original.example/api")
+
+    def fail(*args, **kwargs):
+        raise ConnectionError("DNS lookup failed")
+
+    monkeypatch.setitem(sys.modules, "osmnx", SimpleNamespace(
+        settings=settings, graph_from_point=fail,
+    ))
+    stats = {}
+    assert download_and_build_roads(
+        bbox=None, center_lat=32.8, center_lon=-96.8, radius_m=500,
+        transform={}, road_types=[], road_widths={}, road_height_mm=.8,
+        acquisition_stats=stats,
+    ) == (None, None)
+    assert stats["state"] == "failed"
+    assert stats["error"] == "DNS lookup failed"
+    assert "ConnectionError: DNS lookup failed" in stats["traceback"]
+    assert len(stats["attempts"]) == len(OVERPASS_ENDPOINTS)
+    assert settings.overpass_url == "https://original.example/api"
+
+
 def test_urban_road_style_matches_existing_geometry_defaults() -> None:
     style = resolve_road_style("urban")
 

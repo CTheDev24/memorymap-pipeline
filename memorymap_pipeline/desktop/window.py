@@ -15,6 +15,7 @@ from pathlib import Path
 from ..building_heights import BuildingHeightPolicy
 from ..config import ROUTE_LAYER_HEIGHT_SLOPES, route_slope_for_layer_height
 from ..gpx_loader import Route, load_route_from_gpx
+from ..generation_cache import GenerationCache
 from ..map_frame import MapFrame
 from ..map_styles import EXPERIMENTAL_WIDTHS, MAP_STYLES, ROAD_CLASS_NAMES, ROAD_CLASSES
 from ..palettes import default_preset, resolve_palette
@@ -103,10 +104,14 @@ class MemoryMapWindow(QMainWindow):
         self.current_frame: dict | None = None
         self.generation_thread: QThread | None = None
         self.generation_worker: GenerationWorker | None = None
+        self._generation_cache = GenerationCache()
         self.color_preset_name = default_preset(STYLE_PROFILE_URBAN)
         self.layer_colors = resolve_palette(STYLE_PROFILE_URBAN)
         self.color_buttons: dict[str, QPushButton] = {}
         self._height_revision = 0
+        self._pending_notice_shown = False
+        self._generation_layer_colors = None
+        self._result_layer_colors = None
         self._existing_appearance_settings = {}
         self._explicit_map_style = "cityscape"
         self._style_settings = {}
@@ -214,7 +219,7 @@ class MemoryMapWindow(QMainWindow):
         self.route_width = self._spin(1.6, 0.1, 20)
         self.route_height = QComboBox()
         self.route_height.addItem("Auto (profile default)", None)
-        for height in (1.0, 1.2, 1.5, 2.0, 2.5, 3.0):
+        for height in (1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 5.0):
             self.route_height.addItem(f"{height:.1f} mm", height)
         self.route_height.setToolTip(
             "Auto uses 1.2 mm for Landscape and 2.0 mm for Urban. "
@@ -317,6 +322,7 @@ class MemoryMapWindow(QMainWindow):
         self.custom_route_color = "#F7591F"
         self.previous_route_accent = "Signal Orange"
         self.finish.currentIndexChanged.connect(self._finish_changed)
+        self.route_accent.currentIndexChanged.connect(self._finish_changed)
         self.route_accent.activated.connect(self._route_accent_activated)
         palette_form.addRow("Finish", self.finish)
         palette_form.addRow("Route", self.route_accent)
@@ -536,6 +542,11 @@ class MemoryMapWindow(QMainWindow):
         export_box = QGroupBox("Export")
         export_layout = QVBoxLayout(export_box)
         export_layout.addWidget(self.generate)
+        self.rebuild = QPushButton("Rebuild all layers")
+        self.rebuild.setToolTip("Build every layer again using the current settings.")
+        self.rebuild.setEnabled(False)
+        self.rebuild.clicked.connect(self._rebuild_all_layers)
+        export_layout.addWidget(self.rebuild)
         export_layout.addWidget(self.save)
         outer.addWidget(export_box)
         self.progress = QProgressBar()
@@ -552,7 +563,8 @@ class MemoryMapWindow(QMainWindow):
         for control in panel.findChildren(QDoubleSpinBox):
             control.valueChanged.connect(self._geometry_changed)
         for control in panel.findChildren(QComboBox):
-            control.currentIndexChanged.connect(self._geometry_changed)
+            if control not in (self.finish, self.route_accent):
+                control.currentIndexChanged.connect(self._geometry_changed)
         for control in panel.findChildren(QCheckBox):
             control.toggled.connect(self._geometry_changed)
         return panel
@@ -618,6 +630,7 @@ class MemoryMapWindow(QMainWindow):
                 "margin_mm": frame.margin_mm,
             }
             self.current_frame = self.default_frame.copy()
+            self._geometry_changed()
             route_json = {
                 "type": "Feature",
                 "properties": {},
@@ -784,10 +797,20 @@ class MemoryMapWindow(QMainWindow):
 
     def _geometry_changed(self, *_args) -> None:
         self._height_revision += 1
-        if hasattr(self, "save"):
-            self.save.setEnabled(False)
-        if self.result_path is not None:
-            self.preview_view.setHtml(placeholder_html("Geometry changed. Regenerate before saving."))
+        self._mark_settings_pending()
+
+    def _mark_settings_pending(self) -> None:
+        if self.result_path is None:
+            return
+        self.save.setEnabled(self.result_path.is_file())
+        self.generate.setText("Update changed layers")
+        self.progress.setFormat("Edits pending — generated map can be saved")
+        if not self._pending_notice_shown:
+            self.add_warning(
+                "Inputs changed. Save keeps the generated geometry with the current colors. "
+                "Regenerate to apply geometry edits."
+            )
+            self._pending_notice_shown = True
 
     def _capture_style_settings(self) -> dict:
         names = (
@@ -907,9 +930,8 @@ class MemoryMapWindow(QMainWindow):
             self.finish.currentData(), self.route_accent.currentData(), self.custom_route_color
         )
         self._apply_palette_to_preview()
-        if self.result_path is not None and hasattr(self, "save"):
-            self.save.setEnabled(False)
-            self.add_warning("Regenerate the map to save the changed finish or route color.")
+        if self.route_accent.currentData() != "Color Wheel":
+            self.previous_route_accent = self.route_accent.currentData()
 
     @Slot(int)
     def _route_accent_activated(self, _index: int = -1) -> None:
@@ -952,11 +974,7 @@ class MemoryMapWindow(QMainWindow):
 
     def _appearance_settings_changed(self, *_args) -> None:
         self._height_revision += 1
-        self.save.setEnabled(False)
-        if self.result_path is not None:
-            self.preview_view.setHtml(
-                placeholder_html("Appearance changed. Regenerate to update the model.")
-            )
+        self._mark_settings_pending()
 
     def _appearance_changed(self, *_args) -> None:
         city = self.building_appearance.currentData() == "city_relief"
@@ -1009,13 +1027,7 @@ class MemoryMapWindow(QMainWindow):
         self.building_max_height.setEnabled(
             self.building_height_mode.currentData() == "architectural_relief"
         )
-        if self.result_path is not None:
-            self.save.setEnabled(False)
-            self.preview_view.setHtml(
-                placeholder_html(
-                    "Building heights changed. Regenerate to update the preview and exported model."
-                )
-            )
+        self._mark_settings_pending()
 
     def _reset_building_heights(self) -> None:
         self.building_height_mode.setCurrentIndex(0)
@@ -1231,11 +1243,14 @@ class MemoryMapWindow(QMainWindow):
         self.margin.setEnabled(project.flat_border_enabled)
         self.height_box.setEnabled(project.include_buildings)
         self.generate.setEnabled(True)
-        self.save.setEnabled(False)
-        self.result_path = self.preview_path = None
-        self.preview_view.setHtml(
-            placeholder_html("Project loaded. Generate to create a matching preview and model.")
-        )
+        if self.result_path is not None and self.result_path.is_file():
+            self._mark_settings_pending()
+        else:
+            self.save.setEnabled(False)
+            self.result_path = self.preview_path = None
+            self.preview_view.setHtml(
+                placeholder_html("Project loaded. Generate to create a matching preview and model.")
+            )
         route_json = {
             "type": "Feature",
             "properties": {},
@@ -1321,6 +1336,9 @@ class MemoryMapWindow(QMainWindow):
             "color_preset": getattr(
                 self, "color_preset_name", default_preset(self.style_profile.currentData())
             ),
+            "finish": self.finish.currentData(),
+            "route_accent": self.route_accent.currentData(),
+            "custom_route_color": self.custom_route_color,
             "layer_colors": dict(
                 getattr(
                     self,
@@ -1334,18 +1352,25 @@ class MemoryMapWindow(QMainWindow):
         }
 
     @Slot()
+    def _rebuild_all_layers(self) -> None:
+        if self.generation_thread is not None:
+            return
+        self._generation_cache.clear()
+        self.request_generation()
+
+    @Slot()
     def request_generation(self) -> None:
-        if not self.gpx_path or not self.route or not self.current_frame:
+        if self.generation_thread is not None or not self.gpx_path or not self.route or not self.current_frame:
             return
         self._generation_height_revision = self._height_revision
         self.height_box.setEnabled(False)
-        self.save.setEnabled(False)
+        self.save.setEnabled(self.result_path is not None and self.result_path.is_file())
         self.progress.setValue(0)
         self.warnings.clear()
+        self._pending_notice_shown = False
         self.generate.setEnabled(False)
+        self.rebuild.setEnabled(False)
         self.generate.setText("Generating…")
-        self.finish.setEnabled(False)
-        self.route_accent.setEnabled(False)
         try:
             frame_data = dict(self.current_frame)
             frame_data.update(
@@ -1367,8 +1392,9 @@ class MemoryMapWindow(QMainWindow):
                 "route_height_mm": self.route_height.currentData(),
                 "config": self._generation_config_payload(),
             }
+            self._generation_layer_colors = dict(payload["config"]["layer_colors"])
             thread = QThread(self)
-            worker = GenerationWorker(payload)
+            worker = GenerationWorker(payload, cache=self._generation_cache)
             worker.moveToThread(thread)
             thread.started.connect(worker.run)
             worker.progress.connect(self.set_progress)
@@ -1388,18 +1414,21 @@ class MemoryMapWindow(QMainWindow):
     @Slot(str)
     def _generation_failed(self, message: str) -> None:
         self.generate.setText("Retry generation")
-        self.save.setEnabled(False)
-        self.preview_view.setHtml(
-            placeholder_html(
-                "Generation failed. The previous successful file is preserved; retry to create a new matching result."
+        previous_available = self.result_path is not None and self.result_path.is_file()
+        self.save.setEnabled(previous_available)
+        if not previous_available:
+            self.preview_view.setHtml(
+                placeholder_html("Generation failed. Retry to create a map.")
             )
-        )
         QMessageBox.critical(self, "Generation failed", message)
         self.add_warning(message)
+        if previous_available:
+            self.add_warning("The last generated map is still available to save.")
 
     @Slot()
     def _generation_finished(self) -> None:
         self.generate.setEnabled(self.gpx_path is not None)
+        self.rebuild.setEnabled(self.result_path is not None)
         for name in ("finish", "route_accent"):
             control = getattr(self, name, None)
             if control is not None:
@@ -1411,21 +1440,28 @@ class MemoryMapWindow(QMainWindow):
 
     @Slot(int, str)
     def set_progress(self, value: int, message: str = "") -> None:
+        self.progress.setFormat("%p%")
         self.progress.setValue(max(0, min(100, value)))
         if message:
             self.warnings.append(message)
 
     @Slot(str, str)
     def set_result(self, path: str, preview_path: str = "") -> None:
-        if getattr(self, "_generation_height_revision", 0) != getattr(self, "_height_revision", 0):
-            self.save.setEnabled(False)
-            self.add_warning("Geometry settings changed during generation. Regenerate before saving.")
+        if not Path(path).is_file():
+            self.add_warning("The generated file is unavailable; the previous result is preserved.")
             return
-        self._result_height_revision = getattr(self, "_height_revision", 0)
-        self.generate.setText("Regenerate map")
+        self._result_height_revision = getattr(self, "_generation_height_revision", 0)
+        self._result_layer_colors = dict(
+            getattr(self, "_generation_layer_colors", None) or getattr(self, "layer_colors", {})
+        )
+        self._pending_notice_shown = False
+        self.generate.setText("Update changed layers")
+        self.progress.setFormat("%p%")
         self.result_path = Path(path)
         self.save.setEnabled(self.result_path.is_file())
         self.progress.setValue(100)
+        if self._result_height_revision != getattr(self, "_height_revision", 0):
+            self._mark_settings_pending()
         self.preview_path = Path(preview_path) if preview_path else None
         if self.preview_path is None:
             self.preview_view.setHtml(
@@ -1452,20 +1488,28 @@ class MemoryMapWindow(QMainWindow):
 
     @Slot()
     def save_result(self) -> None:
-        if getattr(self, "_result_height_revision", -1) != getattr(self, "_height_revision", 0):
-            self.add_warning("Regenerate with the current geometry settings before saving.")
-            return
         if not self.result_path or not self.result_path.is_file():
             return
+        source = self.result_path
+        colors = dict(self.layer_colors)
+        recolor = colors != (self._result_layer_colors or {})
+        color_preset = self.color_preset_name
+        color_settings = {"finish": self.finish.currentData(),
+                          "route_accent": self.route_accent.currentData(),
+                          "custom_route_color": self.custom_route_color}
         name, _ = QFileDialog.getSaveFileName(
-            self, "Save Trace Studio model", self.result_path.name, "3MF (*.3mf)"
+            self, "Save generated Trace Studio model", source.name, "3MF (*.3mf)"
         )
         if name:
             try:
                 from .project import copy_generation_result
 
-                copy_generation_result(self.result_path, Path(name))
-            except OSError as exc:
+                copy_generation_result(
+                    source, Path(name),
+                    **({"layer_colors": colors, "color_preset": color_preset,
+                        "color_settings": color_settings} if recolor else {}),
+                )
+            except (OSError, ValueError) as exc:
                 QMessageBox.critical(self, "Save failed", str(exc))
 
 

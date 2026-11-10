@@ -35,6 +35,11 @@ if (-not (Test-Path -LiteralPath $ReportPath)) {
 }
 $report = Get-Content -LiteralPath $ReportPath -Raw | ConvertFrom-Json
 if ($smokeProcess.ExitCode -ne 0 -or -not $report.passed -or -not $report.frozen -or
+    -not $report.tls.initialized -or -not $report.tls.certificate_verification -or
+    -not $report.tls.hostname_verification -or
+    -not $report.layer_updates.route_height_only -or -not $report.layer_updates.colors_without_geometry -or
+    -not $report.draft_settings_preserve_result -or
+    -not $report.live_colors_without_regeneration -or
     -not $report.window_created -or -not $report.preview.ready -or -not $report.preview.canvas) {
     Write-Output (Get-Content -LiteralPath $ReportPath -Raw)
     throw "Packaged startup/generation/preview check failed (exit $($smokeProcess.ExitCode)). See $ReportPath"

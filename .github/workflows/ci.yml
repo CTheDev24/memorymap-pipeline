@@ -59,7 +59,10 @@ jobs:
           python - <<'PY'
           import xml.etree.ElementTree as ET
           root = ET.parse('desktop-tests.xml').getroot()
-          names = {'test_stale_generation_is_not_presented_or_saved',
+          names = {'test_completed_generation_uses_its_snapshot_despite_later_edits',
+                   'test_save_after_edits_copies_generated_model_and_matching_audit',
+                   'test_colors_update_preview_without_dirtying_geometry',
+                   'test_save_applies_live_colors_but_not_pending_height',
                    'test_terrain_road_context_survives_switch_and_project_roundtrip',
                    'test_water_controls_follow_fresh_restored_and_loaded_styles'}
           cases = {case.attrib['name']: case for case in root.iter('testcase')}

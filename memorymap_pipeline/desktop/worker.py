@@ -14,9 +14,10 @@ class GenerationWorker(QObject):
     failed = Signal(str)
     finished = Signal()
 
-    def __init__(self, request_data: dict) -> None:
+    def __init__(self, request_data: dict, cache=None) -> None:
         super().__init__()
         self.request_data = request_data
+        self.cache = cache
 
     @Slot()
     def run(self) -> None:
@@ -24,7 +25,10 @@ class GenerationWorker(QObject):
             from ..generation import GenerationRequest, generate_memory_map
 
             request = GenerationRequest(**self.request_data)
-            result = generate_memory_map(request, progress_callback=self._progress)
+            result = generate_memory_map(
+                request, progress_callback=self._progress,
+                **({"cache": self.cache} if self.cache is not None else {}),
+            )
             stats = getattr(result, "stats", {})
             states = stats.get("layer_states", {})
             buildings = stats.get("building_generalization", {}) or {}
