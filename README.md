@@ -296,6 +296,13 @@ python -m memorymap_pipeline.desktop
 
 The desktop application uses PySide6 and Qt WebEngine. GPX parsing and 3MF generation
 run directly inside the application; no localhost server or external browser is required.
+The workspace opens in a warm light theme. **Dark mode** in the upper-right header
+switches the controls, map, and 3D viewer and remembers the preference on this computer;
+it does not change exported model colors. Settings are collapsible in the left sidebar.
+Generation, rebuild, and save actions stay visible in the bottom bar while scrolling.
+**Generation details** expands the status/warnings drawer; warnings open it automatically.
+The primary action retains its existing **Update changed layers** behavior after generation.
+
 The map itself uses online MapLibre/OpenStreetMap tiles, so map imagery and OSM layer
 downloads still require an internet connection. A newly loaded route and orientation change
 reserve 6 mm between the route extents and the displayed print frame. **Zoom in** and

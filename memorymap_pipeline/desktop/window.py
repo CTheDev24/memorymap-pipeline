@@ -14,8 +14,8 @@ from pathlib import Path
 
 from ..building_heights import BuildingHeightPolicy
 from ..config import ROUTE_LAYER_HEIGHT_SLOPES, route_slope_for_layer_height
-from ..gpx_loader import Route, load_route_from_gpx
 from ..generation_cache import GenerationCache
+from ..gpx_loader import Route, load_route_from_gpx
 from ..map_frame import MapFrame
 from ..map_styles import EXPERIMENTAL_WIDTHS, MAP_STYLES, ROAD_CLASS_NAMES, ROAD_CLASSES
 from ..palettes import default_preset, resolve_palette
@@ -32,7 +32,8 @@ from .worker import GenerationWorker
 FRAME_ZOOM_FACTOR = 1.1
 
 try:
-    from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal, Slot
+    from PySide6.QtCore import QObject, QSettings, Qt, QThread, QUrl, Signal, Slot
+    from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
     from PySide6.QtWebChannel import QWebChannel
     from PySide6.QtWebEngineCore import QWebEngineSettings
     from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -66,6 +67,8 @@ except ImportError as exc:  # pragma: no cover - depends on optional desktop ext
         ) from exc
     raise
 
+from .studio_ui import SettingsSection, apply_theme
+
 
 class MapBridge(QObject):
     """Small JSON bridge usable by any future MapLibre HTML implementation."""
@@ -94,8 +97,10 @@ class MemoryMapWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Trace Studio")
-        self.menuBar().addAction("About", self._about)
+        self.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "trace-studio.ico")))
+        self.preferences = QSettings("Trace", "Trace Studio")
         self.resize(1220, 780)
+        self.setMinimumSize(1100, 700)
         self.gpx_path: Path | None = None
         self.route: Route | None = None
         self.result_path: Path | None = None
@@ -118,6 +123,7 @@ class MemoryMapWindow(QMainWindow):
         self.bridge = MapBridge(self)
         self.bridge.frame_changed.connect(self._remember_frame)
         self._build_ui()
+        self._set_dark_mode(self.theme_toggle.isChecked())
 
     def _about(self) -> None:
         from ..build_identity import build_identity
@@ -131,9 +137,28 @@ class MemoryMapWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         root = QWidget(self)
+        root.setObjectName("studioRoot")
         layout = QVBoxLayout(root)
-        toolbar = QHBoxLayout()
-        self.file_label = QLabel("No GPX selected")
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        header = QWidget()
+        header.setObjectName("studioHeader")
+        toolbar = QHBoxLayout(header)
+        toolbar.setContentsMargins(22, 10, 22, 10)
+        toolbar.setSpacing(12)
+        self.logo = QLabel()
+        self.logo.setFixedSize(30, 32)
+        self.logo.setAccessibleName("Trace logo")
+        toolbar.addWidget(self.logo)
+        wordmark = QLabel("TRACE STUDIO")
+        wordmark.setObjectName("wordmark")
+        toolbar.addWidget(wordmark)
+        self.file_label = QLabel("Open a GPX to begin")
+        self.file_label.setObjectName("projectName")
+        self.file_label.setMinimumWidth(90)
+        self.file_label.setWordWrap(True)
+        toolbar.addSpacing(16)
+        toolbar.addWidget(self.file_label, 1)
         pick = QPushButton("Open GPX…")
         pick.clicked.connect(self.choose_gpx)
         toolbar.addWidget(pick)
@@ -144,8 +169,16 @@ class MemoryMapWindow(QMainWindow):
             button = QPushButton(label)
             button.clicked.connect(callback)
             toolbar.addWidget(button)
-        toolbar.addWidget(self.file_label, 1)
-        layout.addLayout(toolbar)
+        self.theme_toggle = QPushButton("Dark mode")
+        self.theme_toggle.setCheckable(True)
+        self.theme_toggle.setChecked(self.preferences.value("appearance/dark", False, type=bool))
+        self.theme_toggle.setToolTip("Use a dark workspace. This does not change model colors.")
+        self.theme_toggle.toggled.connect(self._set_dark_mode)
+        toolbar.addWidget(self.theme_toggle)
+        about = QPushButton("About")
+        about.clicked.connect(self._about)
+        toolbar.addWidget(about)
+        layout.addWidget(header)
 
         split = QSplitter()
         self.view_tabs = QTabWidget()
@@ -156,6 +189,8 @@ class MemoryMapWindow(QMainWindow):
         self.map_view.setHtml(self._map_html(), QUrl("https://localhost/"))
         self.preview_view = QWebEngineView()
         self.preview_view.loadFinished.connect(self._apply_palette_to_preview)
+        self.preview_view.loadFinished.connect(self._apply_web_theme)
+        self.map_view.loadFinished.connect(self._apply_web_theme)
         self.preview_view.settings().setAttribute(
             QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls,
             True,
@@ -163,22 +198,72 @@ class MemoryMapWindow(QMainWindow):
         self.preview_view.setHtml(placeholder_html())
         self.view_tabs.addTab(self.map_view, "Map")
         self.preview_tab_index = self.view_tabs.addTab(self.preview_view, "3D Preview")
-        split.addWidget(self.view_tabs)
         controls_scroll = QScrollArea()
+        self.controls_scroll = controls_scroll
         controls_scroll.setWidgetResizable(True)
         controls_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        controls_scroll.setMinimumWidth(380)
+        controls_scroll.setMinimumWidth(365)
         controls_scroll.setWidget(self._controls())
         split.addWidget(controls_scroll)
-        split.setSizes([820, 400])
+        split.addWidget(self.view_tabs)
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
+        split.setSizes([375, 845])
         layout.addWidget(split, 1)
+        layout.addWidget(self.warnings)
+        footer = QWidget()
+        footer.setObjectName("studioFooter")
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(20, 12, 20, 12)
+        footer_layout.setSpacing(12)
+        self.status_text = QLabel("Open a GPX to begin")
+        self.status_text.setObjectName("statusText")
+        self.status_text.setWordWrap(True)
+        footer_layout.addWidget(self.status_text, 1)
+        self.progress.setFixedWidth(130)
+        footer_layout.addWidget(self.progress)
+        self.activity_toggle = QPushButton("Generation details")
+        self.activity_toggle.setCheckable(True)
+        self.activity_toggle.toggled.connect(self.warnings.setVisible)
+        self.warnings.hide()
+        footer_layout.addWidget(self.activity_toggle)
+        footer_layout.addWidget(self.rebuild)
+        footer_layout.addWidget(self.save)
+        footer_layout.addWidget(self.generate)
+        layout.addWidget(footer)
         self.setCentralWidget(root)
+
+    def _set_dark_mode(self, dark: bool) -> None:
+        self.preferences.setValue("appearance/dark", dark)
+        apply_theme(self, dark)
+        # Reuse the packaged logo's alpha mask so it remains crisp in both themes.
+        mark = QPixmap(str(Path(__file__).parent / "assets" / "trace-studio.png"))
+        painter = QPainter(mark)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(mark.rect(), QColor("#ff936e" if dark else "#b64220"))
+        painter.end()
+        self.logo.setPixmap(mark.scaled(
+            30, 32, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+        ))
+        self._apply_web_theme()
+
+    def _apply_web_theme(self, _loaded: bool = True) -> None:
+        theme = "dark" if self.theme_toggle.isChecked() else "light"
+        script = f"window.setStudioTheme && window.setStudioTheme({json.dumps(theme)});"
+        self.map_view.page().runJavaScript(script)
+        self.preview_view.page().runJavaScript(script)
 
     def _controls(self) -> QWidget:
         panel = QWidget()
         outer = QVBoxLayout(panel)
-        style_selector = QGroupBox("Map Style")
+        outer.setContentsMargins(20, 14, 20, 20)
+        outer.setSpacing(8)
+        style_selector = QGroupBox()
+        style_selector.setObjectName("mapStyleSelector")
         selector_form = QFormLayout(style_selector)
+        selector_title = QLabel("Map style")
+        selector_title.setObjectName("settingsTitle")
+        selector_form.addRow(selector_title)
         self.map_style = QComboBox()
         for key, label in MAP_STYLES.items():
             self.map_style.addItem(label, key)
@@ -189,7 +274,7 @@ class MemoryMapWindow(QMainWindow):
         self.legacy_style_hint.setWordWrap(True)
         selector_form.addRow(self.legacy_style_hint)
         outer.addWidget(style_selector)
-        print_box = QGroupBox("Print frame")
+        print_box = SettingsSection("Print frame")
         form = QFormLayout(print_box)
         orientation_row = QWidget()
         row = QHBoxLayout(orientation_row)
@@ -235,10 +320,10 @@ class MemoryMapWindow(QMainWindow):
             "Select the slicer layer height used for the route. Trace Studio chooses "
             "a matching maximum elevation slope to limit visible stair-stepping."
         )
-        form.addRow("Width (mm)", self.print_width)
-        form.addRow("Height (mm)", self.print_height)
+        form.addRow("Width", self.print_width)
+        form.addRow("Height", self.print_height)
         self.flat_border.hide()
-        form.addRow("Route clearance (mm)", self.route_clearance)
+        form.addRow("Route clearance", self.route_clearance)
         self.margin.hide()
         self.route_clearance.valueChanged.connect(
             lambda _value: self._border_toggled(self.flat_border.isChecked())
@@ -269,7 +354,7 @@ class MemoryMapWindow(QMainWindow):
         form.addRow("Route framing", zoom_row)
         outer.addWidget(print_box)
 
-        style_box = QGroupBox("Map style")
+        style_box = SettingsSection("Map style")
         self.surface_box = style_box
         style_box.setTitle("Terrain surfaces")
         style_form = QFormLayout(style_box)
@@ -308,9 +393,9 @@ class MemoryMapWindow(QMainWindow):
         style_form.addRow("Exposed-ground detail", self.ground_cover_sensitivity)
         outer.addWidget(style_box)
 
-        palette_box = QGroupBox("Route & Appearance")
+        palette_box = SettingsSection("Route & Appearance")
         palette_form = QFormLayout(palette_box)
-        palette_form.addRow("Route width (mm)", self.route_width)
+        palette_form.addRow("Route width", self.route_width)
         palette_form.addRow("Route height", self.route_height)
         palette_form.addRow("Route markers", marker_row)
         self.finish = QComboBox()
@@ -325,7 +410,7 @@ class MemoryMapWindow(QMainWindow):
         self.route_accent.currentIndexChanged.connect(self._finish_changed)
         self.route_accent.activated.connect(self._route_accent_activated)
         palette_form.addRow("Finish", self.finish)
-        palette_form.addRow("Route", self.route_accent)
+        palette_form.addRow("Route color", self.route_accent)
         outer.addWidget(palette_box)
         self._finish_changed()
 
@@ -370,7 +455,7 @@ class MemoryMapWindow(QMainWindow):
         outer.addWidget(layers)
         layers.hide()
 
-        road_box = QGroupBox("Road types")
+        road_box = SettingsSection("Road types")
         self.road_box = road_box
         road_box.setTitle("Street geometry")
         road_layout = QVBoxLayout(road_box)
@@ -385,7 +470,7 @@ class MemoryMapWindow(QMainWindow):
         )
         self.roads_layer.toggled.connect(road_box.setEnabled)
         outer.addWidget(road_box)
-        self.road_width_box = QGroupBox("Road widths")
+        self.road_width_box = SettingsSection("Road widths")
         widths_form = QFormLayout(self.road_width_box)
         self.widths_form = widths_form
         self.road_width_controls = {}
@@ -410,7 +495,7 @@ class MemoryMapWindow(QMainWindow):
         note.setWordWrap(True)
         widths_form.addRow(note)
         outer.addWidget(self.road_width_box)
-        building_box = QGroupBox("Building filter")
+        building_box = SettingsSection("Building filter")
         self.building_box = building_box
         building_box.setTitle("Cityscape geometry")
         building_form = QFormLayout(building_box)
@@ -431,7 +516,7 @@ class MemoryMapWindow(QMainWindow):
         )
         self.print_optimized.toggled.connect(lambda enabled: self.building_processing.setCurrentIndex(int(enabled)))
         building_form.addRow("Building processing", self.building_processing)
-        building_form.addRow("Printer line width (mm)", self.building_line_width)
+        building_form.addRow("Printer line width", self.building_line_width)
         self.filter_residential = QCheckBox("Omit narrow residential buildings")
         self.residential_width = self._spin(0.8, 0.1, 5.0)
         self.residential_width.setEnabled(False)
@@ -469,7 +554,7 @@ class MemoryMapWindow(QMainWindow):
         self.city_landmarks.toggled.connect(self._appearance_settings_changed)
         outer.addWidget(building_box)
 
-        terrain_box = QGroupBox("Terrain settings")
+        terrain_box = SettingsSection("Terrain settings")
         self.terrain_box = terrain_box
         terrain_form = QFormLayout(terrain_box)
         self.terrain_relief = self._spin(3.0, 0.5, 12.0)
@@ -530,33 +615,31 @@ class MemoryMapWindow(QMainWindow):
         self.advanced_heights = QPushButton("Advanced building heights")
         self.advanced_heights.setCheckable(True)
         self.advanced_heights.toggled.connect(self.height_box.setVisible)
-        outer.addWidget(self.advanced_heights)
-        outer.addWidget(self.height_box)
+        building_form.addRow(self.advanced_heights)
+        building_form.addRow(self.height_box)
         self.height_box.hide()
         self.generate = QPushButton("Generate 3MF")
+        self.generate.setObjectName("generateButton")
+        self.generate.setToolTip("Open a GPX, adjust its print frame, then generate a printable map.")
         self.generate.setEnabled(False)
         self.generate.clicked.connect(self.request_generation)
         self.save = QPushButton("Save result as…")
         self.save.setEnabled(False)
         self.save.clicked.connect(self.save_result)
-        export_box = QGroupBox("Export")
-        export_layout = QVBoxLayout(export_box)
-        export_layout.addWidget(self.generate)
         self.rebuild = QPushButton("Rebuild all layers")
         self.rebuild.setToolTip("Build every layer again using the current settings.")
         self.rebuild.setEnabled(False)
         self.rebuild.clicked.connect(self._rebuild_all_layers)
-        export_layout.addWidget(self.rebuild)
-        export_layout.addWidget(self.save)
-        outer.addWidget(export_box)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.warnings = QTextEdit()
         self.warnings.setReadOnly(True)
         self.warnings.setMinimumHeight(140)
+        self.warnings.setMaximumHeight(180)
         self.warnings.setPlaceholderText("Generation warnings and status appear here.")
-        outer.addWidget(self.progress)
-        outer.addWidget(self.warnings, 1)
+        for section in panel.findChildren(SettingsSection):
+            section.make_collapsible(expanded=section is print_box)
+        outer.addStretch()
         self._style_changed()
         self._sync_style_visibility()
         # One revision protects every geometry setting, including changes during generation.
@@ -582,15 +665,35 @@ class MemoryMapWindow(QMainWindow):
     def _map_html() -> str:
         return """<!doctype html><html><head><meta charset='utf-8'>
         <link rel='stylesheet' href='https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css'>
-        <style>html,body,#map{height:100%;margin:0}.hint{position:absolute;z-index:2;top:12px;
-        left:50%;transform:translateX(-50%);background:#fffffff0;padding:8px 12px;border-radius:7px;
-        font:13px system-ui;box-shadow:0 2px 12px #0002}</style></head><body>
+        <style>:root{--surface:#fcfaf7;--text:#292c2d}html,body,#map{height:100%;margin:0;
+        background:var(--surface)}.hint{position:absolute;z-index:2;top:16px;
+        left:50%;transform:translateX(-50%);background:var(--surface);color:var(--text);
+        padding:10px 16px;border-radius:6px;max-width:80%;text-align:center;
+        font:14px 'Segoe UI',system-ui;box-shadow:0 2px 8px #0001}</style></head><body>
         <div class='hint'>Open a GPX file, then drag the blue print frame to reposition it.</div>
         <div id='map'></div><script src='qrc:///qtwebchannel/qwebchannel.js'></script>
         <script src='https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js'></script><script>
         let bridge,frame,dragStart;const M=111320;
         new QWebChannel(qt.webChannelTransport,c=>{bridge=c.objects.memoryMap;bridge.mapReady()});
         const map=new maplibregl.Map({container:'map',style:'https://demotiles.maplibre.org/style.json',center:[0,20],zoom:2});
+        let studioTheme='light';
+        window.setStudioTheme=function(theme){
+          studioTheme=theme;const dark=theme==='dark';
+          document.documentElement.style.setProperty('--surface',dark?'#272b2e':'#fcfaf7');
+          document.documentElement.style.setProperty('--text',dark?'#f0efeb':'#292c2d');
+          if(!map.isStyleLoaded())return;
+          for(const layer of map.getStyle().layers){
+            if(['route','frame'].includes(layer.id))continue;
+            if(layer.type==='background')map.setPaintProperty(layer.id,'background-color',dark?'#303c43':'#c5d8df');
+            if(layer.type==='fill')map.setPaintProperty(layer.id,'fill-color',dark?'#373c3c':'#e9e6dd');
+            if(layer.type==='line')map.setPaintProperty(layer.id,'line-color',dark?'#606866':'#c4c6bf');
+            if(layer.type==='symbol'){
+              map.setPaintProperty(layer.id,'text-color',dark?'#bdc7c6':'#616b6b');
+              map.setPaintProperty(layer.id,'text-halo-color',dark?'#303c43':'#f7f4ef');
+            }
+          }
+        };
+        map.on('load',()=>window.setStudioTheme(studioTheme));
         function ring(f){const lat=f.center_lat,lon=f.center_lon,dx=f.coverage_width_m/(2*M*Math.cos(lat*Math.PI/180)),dy=f.coverage_height_m/(2*M),a=f.rotation_degrees*Math.PI/180;return [[-dx,-dy],[dx,-dy],[dx,dy],[-dx,dy],[-dx,-dy]].map(p=>[lon+p[0]*Math.cos(a)-p[1]*Math.sin(a),lat+p[0]*Math.sin(a)+p[1]*Math.cos(a)])}
         function source(id,data,type){if(map.getSource(id))map.getSource(id).setData(data);else{map.addSource(id,{type:'geojson',data});map.addLayer(type==='line'?{id,source:id,type:'line',paint:{'line-color':'#ef553f','line-width':5}}:{id,source:id,type:'fill',paint:{'fill-color':'#2878d0','fill-opacity':.18,'fill-outline-color':'#1559a0'}})}}
         window.setRoute=function(route){source('route',route,'line');const c=route.geometry.coordinates;const b=c.reduce((x,p)=>[Math.min(x[0],p[0]),Math.min(x[1],p[1]),Math.max(x[2],p[0]),Math.max(x[3],p[1])],[Infinity,Infinity,-Infinity,-Infinity]);map.fitBounds([[b[0],b[1]],[b[2],b[3]]],{padding:70})};
@@ -612,6 +715,7 @@ class MemoryMapWindow(QMainWindow):
             self.route = load_route_from_gpx(self.gpx_path)
             self.file_label.setText(self.gpx_path.name)
             self.generate.setEnabled(True)
+            self.status_text.setText("Ready to generate")
             frame = MapFrame.fit_route(
                 self.route.points,
                 self.print_width.value(),
@@ -1243,6 +1347,8 @@ class MemoryMapWindow(QMainWindow):
         self.margin.setEnabled(project.flat_border_enabled)
         self.height_box.setEnabled(project.include_buildings)
         self.generate.setEnabled(True)
+        if hasattr(self, "status_text"):
+            self.status_text.setText("Ready to generate")
         if self.result_path is not None and self.result_path.is_file():
             self._mark_settings_pending()
         else:
@@ -1371,6 +1477,7 @@ class MemoryMapWindow(QMainWindow):
         self.generate.setEnabled(False)
         self.rebuild.setEnabled(False)
         self.generate.setText("Generating…")
+        self.status_text.setText("Generating map…")
         try:
             frame_data = dict(self.current_frame)
             frame_data.update(
@@ -1414,6 +1521,8 @@ class MemoryMapWindow(QMainWindow):
     @Slot(str)
     def _generation_failed(self, message: str) -> None:
         self.generate.setText("Retry generation")
+        if hasattr(self, "status_text"):
+            self.status_text.setText("Generation failed — review details")
         previous_available = self.result_path is not None and self.result_path.is_file()
         self.save.setEnabled(previous_available)
         if not previous_available:
@@ -1444,6 +1553,9 @@ class MemoryMapWindow(QMainWindow):
         self.progress.setValue(max(0, min(100, value)))
         if message:
             self.warnings.append(message)
+            if hasattr(self, "status_text"):
+                self.status_text.setText(message)
+                self.status_text.setToolTip(message)
 
     @Slot(str, str)
     def set_result(self, path: str, preview_path: str = "") -> None:
@@ -1460,6 +1572,8 @@ class MemoryMapWindow(QMainWindow):
         self.result_path = Path(path)
         self.save.setEnabled(self.result_path.is_file())
         self.progress.setValue(100)
+        if hasattr(self, "status_text"):
+            self.status_text.setText("3MF ready to save")
         if self._result_height_revision != getattr(self, "_height_revision", 0):
             self._mark_settings_pending()
         self.preview_path = Path(preview_path) if preview_path else None
@@ -1485,6 +1599,8 @@ class MemoryMapWindow(QMainWindow):
     @Slot(str)
     def add_warning(self, message: str) -> None:
         self.warnings.append(f"Warning: {message}")
+        if hasattr(self, "activity_toggle"):
+            self.activity_toggle.setChecked(True)
 
     @Slot()
     def save_result(self) -> None:
