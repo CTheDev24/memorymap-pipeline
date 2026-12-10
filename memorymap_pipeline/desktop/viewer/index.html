@@ -52,6 +52,13 @@
     }
     #help { left: 12px; bottom: 12px; padding: 7px 10px; color: #c7d0d6; font-size: 11px; }
     .error { color: #ff9b87; }
+    :root[data-theme="light"] { color-scheme: light; background: #f7f4ef; color: #292c2d; }
+    :root[data-theme="light"] .panel { background: #fcfaf7ed; border-color: #d8d4cd;
+      box-shadow: 0 2px 8px #0001; }
+    :root[data-theme="light"] button { background: #fcfaf7; border-color: #d8d4cd; }
+    :root[data-theme="light"] button:hover { background: #eee9e1; }
+    :root[data-theme="light"] #help { color: #656b6d; }
+    :root[data-theme="light"] .error { color: #b64220; }
   </style>
 </head>
 <body>
@@ -79,6 +86,10 @@
     const layerList = document.getElementById("layer-list");
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x252b31);
+    window.setStudioTheme = function (theme) {
+      document.documentElement.dataset.theme = theme;
+      scene.background.set(theme === "dark" ? 0x252b31 : 0xf7f4ef);
+    };
 
     const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 10000);
     // MemoryMap and Trimesh export in Z-up coordinates; retain that convention.

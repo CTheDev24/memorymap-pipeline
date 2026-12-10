@@ -296,6 +296,13 @@ python -m memorymap_pipeline.desktop
 
 The desktop application uses PySide6 and Qt WebEngine. GPX parsing and 3MF generation
 run directly inside the application; no localhost server or external browser is required.
+The workspace opens in a warm light theme. **Dark mode** in the upper-right header
+switches the controls, map, and 3D viewer and remembers the preference on this computer;
+it does not change exported model colors. Settings are collapsible in the left sidebar.
+Generation, rebuild, and save actions stay visible in the bottom bar while scrolling.
+**Generation details** expands the status/warnings drawer; warnings open it automatically.
+The primary action retains its existing **Update changed layers** behavior after generation.
+
 The map itself uses online MapLibre/OpenStreetMap tiles, so map imagery and OSM layer
 downloads still require an internet connection. A newly loaded route and orientation change
 reserve 6 mm between the route extents and the displayed print frame. **Zoom in** and
@@ -478,7 +485,8 @@ Workflow artifacts are temporary, commit-specific test builds. The accompanying
 
 ### Publish a tagged release
 
-Create and push a semantic version tag after the target commit is tested:
+Create and push a semantic version tag after the target commit is tested (use the
+next unused version):
 
 ```powershell
 git tag v2.1.2
@@ -487,6 +495,13 @@ git push origin v2.1.2
 
 The tag triggers the release workflow, which tests and packages the exact tagged source,
 then attaches a versioned Windows executable and checksum to a permanent GitHub Release.
+For an approved existing binary, a checked-in `releases/<tag>.json` manifest selects
+verified-binary promotion instead: stage the exact executable and its `.sha256` file
+on a draft release before pushing the tag. The workflow still tests the source,
+checks the staged file's hash and size, and publishes without rebuilding or replacing
+the approved executable. Missing or mismatched files prevent publication. See
+[`releases/v2.2.0.json`](releases/v2.2.0.json) for the verified November 10 baseline
+and [`releases/v2.2.0.md`](releases/v2.2.0.md) for its release notes.
 Use patch tags such as `v0.1.1` for fixes, minor tags such as `v0.2.0` for compatible
 features, and major tags such as `v1.0.0` for the first stable release or breaking changes.
 
