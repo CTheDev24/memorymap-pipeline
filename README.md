@@ -485,7 +485,8 @@ Workflow artifacts are temporary, commit-specific test builds. The accompanying
 
 ### Publish a tagged release
 
-Create and push a semantic version tag after the target commit is tested:
+Create and push a semantic version tag after the target commit is tested (use the
+next unused version):
 
 ```powershell
 git tag v2.1.2
@@ -494,6 +495,13 @@ git push origin v2.1.2
 
 The tag triggers the release workflow, which tests and packages the exact tagged source,
 then attaches a versioned Windows executable and checksum to a permanent GitHub Release.
+For an approved existing binary, a checked-in `releases/<tag>.json` manifest selects
+verified-binary promotion instead: stage the exact executable and its `.sha256` file
+on a draft release before pushing the tag. The workflow still tests the source,
+checks the staged file's hash and size, and publishes without rebuilding or replacing
+the approved executable. Missing or mismatched files prevent publication. See
+[`releases/v2.2.0.json`](releases/v2.2.0.json) for the verified November 10 baseline
+and [`releases/v2.2.0.md`](releases/v2.2.0.md) for its release notes.
 Use patch tags such as `v0.1.1` for fixes, minor tags such as `v0.2.0` for compatible
 features, and major tags such as `v1.0.0` for the first stable release or breaking changes.
 

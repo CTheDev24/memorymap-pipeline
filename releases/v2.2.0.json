@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "mode": "verified-binary",
+  "tag": "v2.2.0",
+  "asset": "Trace-Studio-v2.2.0-windows-x64.exe",
+  "sha256": "fde3d356b158bd4bfb3aa0a2156988a6a2efa6fd67ecb9f9fe6aabf2791b445d",
+  "size_bytes": 369834170,
+  "application_source_commit": "89224ec56f7f06935c4435da8a29e8a195a602da",
+  "original_build_date": "2026-11-10",
+  "verification": {
+    "matching_application_modules": 49,
+    "matching_application_assets": 13,
+    "method": "Compare normalized packaged Python code and bundled assets with the approved source commit; normalize text asset line endings.",
+    "frozen_smoke_test": "Qt startup, TLS, offline 3MF generation, WebEngine preview, modular layer updates, live colors and draft settings preservation.",
+    "owner_report": "Successfully generated the Detroit Free Press Marathon map."
+  },
+  "excluded_development": ["Bridge V1"]
+}
