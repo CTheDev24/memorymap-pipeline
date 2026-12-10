@@ -18,6 +18,7 @@ from .buildings import _transform_shapely_polygon
 from .mesh import route_mesh_from_polygon, split_overconnected_vertex_fans
 from .projection import apply_transform, project_lonlat_array
 from .terrain import TerrainSurface, terrain_mesh_axes, terrain_mesh_heights
+from .water_download import query_water_with_fallback
 
 WATER_TAGS = {
     "natural": ["water", "coastline"],
@@ -105,11 +106,13 @@ def download_water_polygons(
 
             try:
                 if radius_m is not None and fetch_point is not None:
-                    data = fetch_point(
-                        (center_lat, center_lon), tags=WATER_TAGS, dist=radius_m
+                    data = query_water_with_fallback(
+                        ox, lambda: fetch_point(
+                            (center_lat, center_lon), tags=WATER_TAGS, dist=radius_m
+                        )
                     )
                 elif fetch_bbox is not None:
-                    data = query_bbox(WATER_TAGS)
+                    data = query_water_with_fallback(ox, lambda: query_bbox(WATER_TAGS))
                 else:
                     raise RuntimeError("Installed OSMnx does not expose a feature query API")
             except Exception as exc:
@@ -121,7 +124,7 @@ def download_water_polygons(
                 logging.warning(
                     "Full water query failed; retrying coastline only: %s", exc
                 )
-                data = query_bbox(COASTLINE_TAGS)
+                data = query_water_with_fallback(ox, lambda: query_bbox(COASTLINE_TAGS))
     except Exception as exc:
         if strict:
             raise ValueError(f"Water barriers could not be verified for building grouping: {exc}") from exc
