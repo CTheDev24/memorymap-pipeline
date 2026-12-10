@@ -52,6 +52,11 @@ jobs:
 
       - name: Smoke-check packaged executable
         shell: pwsh
+        env:
+          # Hosted runners lack a usable GPU. Only the offline smoke fixture
+          # opts into software WebGL; the packaged application's defaults stay intact.
+          # https://chromium.googlesource.com/chromium/src/+/main/docs/gpu/swiftshader.md
+          QTWEBENGINE_CHROMIUM_FLAGS: "--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader"
         run: |
           $exe = Resolve-Path "dist/Trace Studio.exe"
           if ((Get-Item $exe).Length -lt 1MB) {
