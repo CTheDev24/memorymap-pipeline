@@ -466,9 +466,9 @@ def _tags_from_gdf_row(row, columns: list[str]) -> dict:
 
 OVERPASS_ENDPOINTS = [
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.openstreetmap.fr/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
     "https://lz4.overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
+    "https://z.overpass-api.de/api/interpreter",
 ]
 
 OVERPASS_TIMEOUT = 20
